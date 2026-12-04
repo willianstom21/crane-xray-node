@@ -1,0 +1,1 @@
+{"inbounds":[{"listen":"0.0.0.0","port":8080,"protocol":"vless","settings":{"clients":[{"id":"__UUID__"}],"decryption":"none"},"streamSettings":{"network":"ws","security":"none","wsSettings":{"path":"/tk-rail"}}}],"log":{"loglevel":"warning"},"outbounds":[{"protocol":"freedom","tag":"direct"}]}

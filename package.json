@@ -1,0 +1,1 @@
+{"description":"Xray-core VLESS+WebSocket proxy supervised by Node.js, for Crane Cloud MIRA (zip deploy, no Docker).","engines":{"node":">=18"},"license":"UNLICENSED","main":"server.js","name":"crane-xray-node","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
