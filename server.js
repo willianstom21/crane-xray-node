@@ -1,9 +1,14 @@
 'use strict';
 
 /*
- * crane-xray-node — supervisor for Xray-core on Crane Cloud MIRA.
+ * crane-xray-node — supervisor + health-check front for Xray-core.
  *
- * Node itself does NOT listen on any port. It only:
+ * Node listens on the public port (PORT env, default 8080) and:
+ *   - answers ordinary HTTP requests with 200 (platform health checks
+ *     on Lixev/Crane probe with plain HTTP; Xray's WebSocket entry
+ *     alone does not return 200, which failed launch confirmation),
+ *   - forwards WebSocket upgrades on /tk-rail to Xray on loopback.
+ * It also:
  *   1. makes sure ./xray exists (downloads the pinned official release
  *      zip from GitHub and extracts the binary with a stdlib-only
  *      zip reader — no npm dependencies, no external unzip binary),
@@ -12,12 +17,14 @@
  *   3. spawns ./xray run -config config.json, forwards its output,
  *      and restarts it with backoff if it exits.
  *
- * Xray owns port 8080 (VLESS + WebSocket, path /tk-rail).
+ * Xray itself listens on 127.0.0.1:18080 (VLESS + WebSocket, /tk-rail).
  */
 
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const http = require('http');
+const net = require('net');
 const zlib = require('zlib');
 const { spawn } = require('child_process');
 
@@ -32,6 +39,10 @@ const XRAY_BIN = path.join(BASE_DIR, 'xray');
 const TEMPLATE_PATH = path.join(BASE_DIR, 'config.json.template');
 const CONFIG_PATH = path.join(BASE_DIR, 'config.json');
 const ZIP_PATH = path.join(BASE_DIR, 'xray-download.zip');
+
+const PUBLIC_PORT = parseInt(process.env.PORT || '8080', 10);
+const XRAY_PORT = 18080;
+const WS_PATH = '/tk-rail';
 
 function log(msg) {
   console.log('[supervisor] ' + msg);
@@ -189,11 +200,58 @@ function renderConfig() {
   if (!template.includes('__UUID__')) {
     fail('config.json.template does not contain the __UUID__ placeholder');
   }
-  const rendered = template.split('__UUID__').join(uuid);
+  let rendered = template.split('__UUID__').join(uuid);
+  // Xray moves to loopback; the Node front owns the public port so
+  // platform HTTP health checks get a 200. Template stays untouched
+  // so the Docker/entrypoint path keeps working as before.
+  rendered = rendered
+    .split('"listen":"0.0.0.0"').join('"listen":"127.0.0.1"')
+    .split('"port":8080').join('"port":' + XRAY_PORT);
   // Sanity: must be valid JSON before we hand it to Xray.
   JSON.parse(rendered);
   fs.writeFileSync(CONFIG_PATH, rendered);
   log('config.json rendered from template (UUID taken from environment)');
+}
+
+/* ------------------------------------------------------------------ */
+/* Health-check front: 200 for plain HTTP, WS upgrade -> Xray         */
+/* ------------------------------------------------------------------ */
+
+function startFront() {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('ok\n');
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const urlPath = (req.url || '').split('?')[0];
+    if (urlPath !== WS_PATH) {
+      socket.destroy();
+      return;
+    }
+    const upstream = net.connect(XRAY_PORT, '127.0.0.1', () => {
+      let raw = req.method + ' ' + req.url + ' HTTP/' + req.httpVersion + '\r\n';
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        raw += req.rawHeaders[i] + ': ' + req.rawHeaders[i + 1] + '\r\n';
+      }
+      raw += '\r\n';
+      upstream.write(raw);
+      if (head && head.length) upstream.write(head);
+      socket.pipe(upstream);
+      upstream.pipe(socket);
+    });
+    upstream.on('error', () => socket.destroy());
+    socket.on('error', () => upstream.destroy());
+  });
+
+  server.on('error', (err) => {
+    console.error('[supervisor] front server error: ' + err.message);
+  });
+
+  server.listen(PUBLIC_PORT, '0.0.0.0', () => {
+    log('front listening on 0.0.0.0:' + PUBLIC_PORT +
+        ' (health 200; WS ' + WS_PATH + ' -> 127.0.0.1:' + XRAY_PORT + ')');
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -264,6 +322,8 @@ process.on('SIGINT', () => shutdown('SIGINT'));
     fail('could not obtain xray binary: ' + err.message);
   }
   renderConfig();
+  startFront();
   startXray();
-  log('supervisor running; xray owns port 8080 (VLESS + WS, path /tk-rail)');
+  log('supervisor running; front on ' + PUBLIC_PORT +
+      ', xray on 127.0.0.1:' + XRAY_PORT + ' (VLESS + WS, path /tk-rail)');
 })();

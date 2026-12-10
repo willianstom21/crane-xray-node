@@ -46,3 +46,11 @@ Connect with any VLESS client:
 - Port: 443 (platform TLS) → forwarded to the app on 8080
 - UUID: the same value set in the `UUID` environment variable
 - Transport: WebSocket, path `/tk-rail`, TLS on
+
+## Health-check front (Lixev)
+
+`server.js` listens on the public port (`PORT` env, default 8080):
+plain HTTP requests get `200 ok` (platform launch/health probes),
+WebSocket upgrades on `/tk-rail` are forwarded to Xray on
+`127.0.0.1:18080`. Without this, Lixev's HTTP launch confirmation
+fails because Xray's WS entry does not answer plain HTTP with 200.
